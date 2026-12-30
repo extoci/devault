@@ -1,0 +1,6 @@
+Package {
+    name: "devault"
+    version: "0.1.2"
+    entry: "devault.main"
+    ffi: Ffi {}
+}

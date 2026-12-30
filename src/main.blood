@@ -1,0 +1,118 @@
+namespace devault
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.FsSys, std.sys.ProcSys } {
+        try {
+            dispatch(std.os.args())?
+        } catch {
+            Error { message } => report(message),
+            std.sys.IoError { path, kind } => report("$path: $kind"),
+            std.Malformed { at } => report("invalid UTF-8 at byte $at"),
+            std.json.Bad { at, .. } => report("invalid JSON at byte $at"),
+            std.os.Errno { code } => report("cannot start /bin/sh (errno $code)"),
+        }
+    }
+}
+
+priv fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("d: $message")
+    1
+}
+
+priv fn dispatch(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.FsSys, std.sys.ProcSys }
+    fails { Error, std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno } {
+    let cmd = args.get(0) ?? ""
+    let setting = cmd == "set"
+    let command = if setting {
+        std.text.join(args.slice(1, args.len()), " ").trim()
+    } else { "" }
+    if setting && command.is_empty() {
+        std.sys.Stdio.eprintln("usage: d set <command>")
+        return 1
+    }
+    let commands: Vec<str> = ["", "set", "list", "show", "forget"]
+    if !commands.contains(cmd) {
+        std.sys.Stdio.eprintln("usage: d [set <command>|show|forget|list]")
+        return 1
+    }
+
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    if home.is_empty() { return report("HOME is unset") }
+    let path = std.path.join(home, ".config/devault/config.json")
+    let config = load(path)?
+    let root = std.sys.cwd()?
+    let quiet = (std.sys.Env.var("D_NO_PROMPT") ?? "") == "1"
+
+    if cmd == "list" {
+        list(config)?
+        return 0
+    }
+    if cmd == "forget" {
+        if config.projects.remove(root).is_some() {
+            save(path, config)?
+            std.sys.Stdio.write_out("d: forgot $root\n")?
+        } else {
+            std.sys.Stdio.write_out("d: nothing saved for $root\n")?
+        }
+        return 0
+    }
+
+    let saved = config.projects.lookup(root)
+    if cmd == "show" {
+        let display = if saved is .Some(project) { project.command.clone() } else { "none" }
+        std.sys.Stdio.write_out("d: $root -> $display\n")?
+        return 0
+    }
+    if setting {
+        guard(command, "save", quiet)?
+    } else if saved is .Some(project) {
+        command = project.command.clone()
+        guard(command, "run", quiet)?
+    } else {
+        if quiet { return report("no command set for $root") }
+        command = choose(root)?
+        if command.is_empty() { return 1 }
+        guard(command, "save and run", quiet)?
+    }
+    if setting || saved.is_none() {
+        config.projects.insert(root.clone(), Project { root: root.clone(), command: command.clone() })
+        save(path, config)?
+    }
+    if !setting && std.sys.Stdio.is_tty(1) {
+        let name = std.path.file_name(root) ?? root.clone()
+        std.sys.Stdio.write_out("\x1b]0;$name • $command\x07")?
+    }
+    std.sys.Stdio.write_out("d: $root -> $command\n")?
+    if setting { return 0 }
+    run(command)?
+}
+
+priv fn run(command: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.ProcSys }
+    fails { std.sys.IoError, std.os.Errno } {
+    if std.os.target() is .Windows {
+        let shell = std.sys.raw_shell_command_for(.Windows, command)?
+        let options = std.sys.SpawnOptions {
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+            own_group: false, reset_sigpipe: true,
+        }
+        return match std.sys.run_raw_inherit(shell, options)? {
+            .Code { code } => code,
+            _ => 1,
+        }
+    }
+    // Replace d so the shell owns the terminal and receives signals directly.
+    std.sys.exec_replace("/bin/sh", ["sh", "-c", "--", command.clone()], std.sys.Env.snapshot())?
+    1
+}
+
+priv fn list(config: Config) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let roots = config.projects.keys_view().to_vec()
+    roots.sort()
+    if roots.is_empty() { std.sys.Stdio.write_out("d: no saved commands\n")? }
+    for key in roots {
+        if config.projects.get_view(key) is .Some(project) {
+            std.sys.Stdio.write_out("$key -> ${project.command}\n")?
+        }
+    }
+}

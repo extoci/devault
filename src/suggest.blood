@@ -1,0 +1,56 @@
+namespace devault
+
+priv fn manager() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("bun.lock")? || std.sys.Fs.exists("bun.lockb")? { return "bun" }
+    if std.sys.Fs.exists("pnpm-lock.yaml")? { return "pnpm" }
+    if std.sys.Fs.exists("yarn.lock")? { return "yarn" }
+    "npm run"
+}
+
+priv fn has_make_dev(text: str) -> bool {
+    for line in text.lines() {
+        if line.starts_with("dev") && line[3..line.len()].trim_start().starts_with(":") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_mise_dev(text: str) -> bool {
+    text.contains("[tasks.dev]")
+}
+
+priv fn has_task(files: Vec<str>, matches: |str| -> bool) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for file in files {
+        if std.sys.Fs.exists(file)? && matches(std.sys.Fs.read_text(file)?) { return true }
+    }
+    false
+}
+
+priv fn suggestions() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Error } {
+    let choices: Vec<str> = []
+    if std.sys.Fs.exists("package.json")? {
+        let raw = std.sys.Fs.read_text("package.json")?
+        let package = try { std.json.Value.parse(raw)? } catch {
+            std.json.Bad { .. } => fail Error { message: "invalid package.json" },
+        }
+        if package.get_view("scripts") is .Some(scripts) {
+            let prefix = manager()?
+            let names: Vec<str> = ["dev", "start", "serve", "watch"]
+            for name in names {
+                if scripts.get_view(name) is .Some(script) {
+                    if !(script.as_str() ?? "").is_empty() { choices.push("$prefix $name") }
+                }
+            }
+        }
+    }
+    if has_task(["mise.toml", ".mise.toml"], has_mise_dev)? { choices.push("mise run dev") }
+    if has_task(["Makefile", "makefile"], has_make_dev)? { choices.push("make dev") }
+    if std.sys.Fs.exists("compose.yaml")? || std.sys.Fs.exists("docker-compose.yml")? {
+        choices.push("docker compose up")
+    }
+    if std.sys.Fs.exists("Cargo.toml")? { choices.push("cargo run") }
+    if std.sys.Fs.exists("go.mod")? { choices.push("go run .") }
+    choices
+}

@@ -8,11 +8,15 @@ what if all you needed to type was `d`?
 
 ## installation
 
-requires bun.
+build with [blood](https://blood-lang.org/) 0.0.28 from the repo root. only the resulting binary needs to be on your path.
 
 ```sh
-bun i -g devault-cli
+BLOOD_JOBS=1 blood build devault.main --release --opt z --lto full -o d
+mkdir -p ~/.local/bin
+install -m 755 d ~/.local/bin/d
 ```
+
+already using the bun version? both versions use `~/.config/devault/config.json`. check `command -v d` to see which one your shell picks up.
 
 ## usage
 
@@ -105,23 +109,16 @@ D_NO_PROMPT=1 d
 
 ## development
 
-run with bun:
+from the repo root, on macos or linux:
 
 ```sh
-bun run dev
+blood check
+blood lint
+blood build devault.main -o d
+sh tests/cli.sh
 ```
 
-build:
-
-```sh
-bun run build
-```
-
-the built cli is bundled into:
-
-```txt
-dist/cli.js
-```
+the tests use a temporary home directory and leave your saved commands alone.
 
 ## notes
 
